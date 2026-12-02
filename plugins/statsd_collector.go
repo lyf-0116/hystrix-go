@@ -171,3 +171,7 @@ func (g *StatsdCollector) Update(r metricCollector.MetricResult) {
 
 // Reset is a noop operation in this collector.
 func (g *StatsdCollector) Reset() {}
+
+// ResetSince is a no-op because statsd metrics are forwarded rather than
+// maintained in rolling buckets locally.
+func (g *StatsdCollector) ResetSince(time.Time) {}

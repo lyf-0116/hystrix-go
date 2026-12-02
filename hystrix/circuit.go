@@ -15,6 +15,13 @@ type CircuitBreaker struct {
 	forceOpen              bool
 	mutex                  *sync.RWMutex
 	openedOrLastTestedTime int64
+	// generation identifies the current open episode of the circuit. It is
+	// bumped every time the circuit opens (or re-opens after a failed test) so
+	// that requests admitted before the episode started can never close it.
+	generation uint64
+	// episodeStartedAt is the moment the current open episode began. It scopes
+	// the metric reset performed when the circuit closes again.
+	episodeStartedAt int64
 
 	executorPool *executorPool
 	metrics      *metricExchange
@@ -68,9 +75,9 @@ func Flush() {
 func newCircuitBreaker(name string) *CircuitBreaker {
 	c := &CircuitBreaker{}
 	c.Name = name
-	c.metrics = newMetricExchange(name)
 	c.executorPool = newExecutorPool(name)
 	c.mutex = &sync.RWMutex{}
+	c.metrics = newMetricExchange(name, c)
 
 	return c
 }
@@ -103,7 +110,9 @@ func (circuit *CircuitBreaker) IsOpen() bool {
 	}
 
 	if !circuit.metrics.IsHealthy(time.Now()) {
-		// too many failures, open the circuit
+		// too many failures, open the circuit. setOpen takes the write lock and
+		// re-checks the state, so calling it from this read path is idempotent
+		// instead of mutating the circuit on every IsOpen call.
 		circuit.setOpen()
 		return true
 	}
@@ -115,24 +124,46 @@ func (circuit *CircuitBreaker) IsOpen() bool {
 // When the circuit is open, this call will occasionally return true to measure whether the external service
 // has recovered.
 func (circuit *CircuitBreaker) AllowRequest() bool {
-	return !circuit.IsOpen() || circuit.allowSingleTest()
+	allowed, _ := circuit.allowRequest()
+	return allowed
 }
 
-func (circuit *CircuitBreaker) allowSingleTest() bool {
-	circuit.mutex.RLock()
-	defer circuit.mutex.RUnlock()
-
-	now := time.Now().UnixNano()
-	openedOrLastTestedTime := atomic.LoadInt64(&circuit.openedOrLastTestedTime)
-	if circuit.open && now > openedOrLastTestedTime+getSettings(circuit.Name).SleepWindow.Nanoseconds() {
-		swapped := atomic.CompareAndSwapInt64(&circuit.openedOrLastTestedTime, openedOrLastTestedTime, now)
-		if swapped {
-			log.Printf("hystrix-go: allowing single test to possibly close circuit %v", circuit.Name)
-		}
-		return swapped
+// allowRequest mirrors AllowRequest but also returns the generation the
+// admitted request belongs to. The generation travels with the request and is
+// reported back through the metrics channel when it finishes.
+func (circuit *CircuitBreaker) allowRequest() (bool, uint64) {
+	if !circuit.IsOpen() {
+		return true, circuit.Generation()
 	}
 
-	return false
+	return circuit.allowSingleTest()
+}
+
+// Generation returns the generation of the circuit's current open episode.
+func (circuit *CircuitBreaker) Generation() uint64 {
+	return atomic.LoadUint64(&circuit.generation)
+}
+
+func (circuit *CircuitBreaker) allowSingleTest() (bool, uint64) {
+	circuit.mutex.Lock()
+	defer circuit.mutex.Unlock()
+
+	if !circuit.open {
+		return false, circuit.generation
+	}
+
+	now := time.Now().UnixNano()
+	if now <= atomic.LoadInt64(&circuit.openedOrLastTestedTime)+getSettings(circuit.Name).SleepWindow.Nanoseconds() {
+		return false, circuit.generation
+	}
+
+	// Only one request may claim the test slot per sleep window. Advancing the
+	// timestamp under the write lock both reserves the slot and keeps its
+	// semantics identical to the timestamp written by setOpen/retrip.
+	atomic.StoreInt64(&circuit.openedOrLastTestedTime, now)
+	log.Printf("hystrix-go: allowing single test to possibly close circuit %v", circuit.Name)
+
+	return true, circuit.generation
 }
 
 func (circuit *CircuitBreaker) setOpen() {
@@ -145,8 +176,31 @@ func (circuit *CircuitBreaker) setOpen() {
 
 	log.Printf("hystrix-go: opening circuit %v", circuit.Name)
 
-	circuit.openedOrLastTestedTime = time.Now().UnixNano()
+	now := time.Now().UnixNano()
+	atomic.StoreInt64(&circuit.openedOrLastTestedTime, now)
+	atomic.StoreInt64(&circuit.episodeStartedAt, now)
+	atomic.AddUint64(&circuit.generation, 1)
 	circuit.open = true
+}
+
+// retrip re-opens the circuit after the single in-window test fails. The test
+// slot is handed back by starting a fresh sleep window, and the generation is
+// bumped so that requests admitted during the previous episode can no longer
+// close the circuit when they eventually finish.
+func (circuit *CircuitBreaker) retrip() {
+	circuit.mutex.Lock()
+	defer circuit.mutex.Unlock()
+
+	if !circuit.open {
+		return
+	}
+
+	log.Printf("hystrix-go: re-opening circuit %v after failed test", circuit.Name)
+
+	now := time.Now().UnixNano()
+	atomic.StoreInt64(&circuit.openedOrLastTestedTime, now)
+	atomic.StoreInt64(&circuit.episodeStartedAt, now)
+	atomic.AddUint64(&circuit.generation, 1)
 }
 
 func (circuit *CircuitBreaker) setClose() {
@@ -160,20 +214,16 @@ func (circuit *CircuitBreaker) setClose() {
 	log.Printf("hystrix-go: closing circuit %v", circuit.Name)
 
 	circuit.open = false
-	circuit.metrics.Reset()
+	// Only clear the buckets belonging to the open episode that just ended.
+	// Failure history recorded before the episode stays on the rolling window
+	// for the dashboard instead of being wiped wholesale.
+	circuit.metrics.ResetSince(time.Unix(0, atomic.LoadInt64(&circuit.episodeStartedAt)))
 }
 
 // ReportEvent records command metrics for tracking recent error rates and exposing data to the dashboard.
-func (circuit *CircuitBreaker) ReportEvent(eventTypes []string, start time.Time, runDuration time.Duration) error {
+func (circuit *CircuitBreaker) ReportEvent(eventTypes []string, start time.Time, runDuration time.Duration, generation uint64) error {
 	if len(eventTypes) == 0 {
 		return fmt.Errorf("no event types sent for metrics")
-	}
-
-	circuit.mutex.RLock()
-	o := circuit.open
-	circuit.mutex.RUnlock()
-	if eventTypes[0] == "success" && o {
-		circuit.setClose()
 	}
 
 	var concurrencyInUse float64
@@ -187,10 +237,41 @@ func (circuit *CircuitBreaker) ReportEvent(eventTypes []string, start time.Time,
 		Start:            start,
 		RunDuration:      runDuration,
 		ConcurrencyInUse: concurrencyInUse,
+		Generation:       generation,
 	}:
 	default:
 		return CircuitError{Message: fmt.Sprintf("metrics channel (%v) is at capacity", circuit.Name)}
 	}
 
 	return nil
+}
+
+// applyExecution consumes a single reported event on the metrics goroutine.
+// Because the metrics channel is FIFO and this is its only consumer, the
+// ordering between a state transition and the metric reset that follows it no
+// longer depends on the order of the original ReportEvent calls.
+func (circuit *CircuitBreaker) applyExecution(update *commandExecution) {
+	// Events produced by requests that never reached the downstream do not
+	// describe the health of a test request.
+	switch update.Types[0] {
+	case "short-circuit", "rejected":
+		return
+	}
+
+	circuit.mutex.RLock()
+	open := circuit.open
+	generation := circuit.generation
+	circuit.mutex.RUnlock()
+
+	if !open || update.Generation != generation {
+		// A stale success comes from a request admitted before this open
+		// episode and must not close the circuit.
+		return
+	}
+
+	if update.Types[0] == "success" {
+		circuit.setClose()
+	} else {
+		circuit.retrip()
+	}
 }

@@ -64,4 +64,7 @@ type MetricCollector interface {
 	Update(MetricResult)
 	// Reset resets the internal counters and timers.
 	Reset()
+	// ResetSince clears only the counters and timers recorded at or after the
+	// given time, leaving buckets from before that time untouched.
+	ResetSince(time.Time)
 }

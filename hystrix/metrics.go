@@ -13,6 +13,11 @@ type commandExecution struct {
 	Start            time.Time     `json:"start_time"`
 	RunDuration      time.Duration `json:"run_duration"`
 	ConcurrencyInUse float64       `json:"concurrency_inuse"`
+	// Generation is the circuit generation the request was admitted under.
+	Generation uint64 `json:"generation"`
+	// flush, when set, marks a barrier event used by tests: once the monitor
+	// goroutine reaches it, every previously queued event has been processed.
+	flush chan struct{}
 }
 
 type metricExchange struct {
@@ -20,15 +25,17 @@ type metricExchange struct {
 	Updates chan *commandExecution
 	Mutex   *sync.RWMutex
 
+	circuit          *CircuitBreaker
 	metricCollectors []metricCollector.MetricCollector
 }
 
-func newMetricExchange(name string) *metricExchange {
+func newMetricExchange(name string, circuit *CircuitBreaker) *metricExchange {
 	m := &metricExchange{}
 	m.Name = name
 
 	m.Updates = make(chan *commandExecution, 2000)
 	m.Mutex = &sync.RWMutex{}
+	m.circuit = circuit
 	m.metricCollectors = metricCollector.Registry.InitializeMetricCollectors(name)
 	m.Reset()
 
@@ -51,6 +58,18 @@ func (m *metricExchange) DefaultCollector() *metricCollector.DefaultMetricCollec
 
 func (m *metricExchange) Monitor() {
 	for update := range m.Updates {
+		if update.flush != nil {
+			close(update.flush)
+			continue
+		}
+
+		// Drive open/close transitions on this single consumer goroutine so the
+		// generation check, state change and any metric reset are serialized
+		// with the recorded events.
+		if m.circuit != nil {
+			m.circuit.applyExecution(update)
+		}
+
 		// we only grab a read lock to make sure Reset() isn't changing the numbers.
 		m.Mutex.RLock()
 
@@ -117,6 +136,17 @@ func (m *metricExchange) Reset() {
 
 	for _, collector := range m.metricCollectors {
 		collector.Reset()
+	}
+}
+
+// ResetSince clears only the metric buckets recorded at or after the given
+// time, preserving the rolling history from before an open episode.
+func (m *metricExchange) ResetSince(since time.Time) {
+	m.Mutex.Lock()
+	defer m.Mutex.Unlock()
+
+	for _, collector := range m.metricCollectors {
+		collector.ResetSince(since)
 	}
 }
 

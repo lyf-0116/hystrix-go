@@ -107,3 +107,7 @@ func (g *GraphiteCollector) Update(r metricCollector.MetricResult) {
 
 // Reset is a noop operation in this collector.
 func (g *GraphiteCollector) Reset() {}
+
+// ResetSince is a no-op because graphite metrics are forwarded rather than
+// maintained in rolling buckets locally.
+func (g *GraphiteCollector) ResetSince(time.Time) {}

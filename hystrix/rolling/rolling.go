@@ -49,6 +49,20 @@ func (r *Number) removeOldBuckets() {
 	}
 }
 
+// ResetSince drops every bucket that started at or after the given time.
+// Unlike replacing the whole Number, buckets recorded before the timestamp
+// (for instance the failure history of a previous circuit episode) survive.
+func (r *Number) ResetSince(since time.Time) {
+	r.Mutex.Lock()
+	defer r.Mutex.Unlock()
+
+	for timestamp := range r.Buckets {
+		if timestamp >= since.Unix() {
+			delete(r.Buckets, timestamp)
+		}
+	}
+}
+
 // Increment increments the number in current timeBucket.
 func (r *Number) Increment(i float64) {
 	if i == 0 {

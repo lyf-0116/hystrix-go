@@ -100,6 +100,21 @@ func (r *Timing) removeOldBuckets() {
 	}
 }
 
+// ResetSince drops every bucket that started at or after the given time while
+// keeping buckets recorded before the timestamp intact.
+func (r *Timing) ResetSince(since time.Time) {
+	r.Mutex.Lock()
+	defer r.Mutex.Unlock()
+
+	for timestamp := range r.Buckets {
+		if timestamp >= since.Unix() {
+			delete(r.Buckets, timestamp)
+		}
+	}
+	r.CachedSortedDurations = nil
+	r.LastCachedTime = 0
+}
+
 // Add appends the time.Duration given to the current time bucket.
 func (r *Timing) Add(duration time.Duration) {
 	b := r.getCurrentBucket()

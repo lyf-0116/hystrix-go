@@ -2,6 +2,7 @@ package metricCollector
 
 import (
 	"sync"
+	"time"
 
 	"github.com/afex/hystrix-go/hystrix/rolling"
 )
@@ -166,4 +167,25 @@ func (d *DefaultMetricCollector) Reset() {
 	d.contextDeadlineExceeded = rolling.NewNumber()
 	d.totalDuration = rolling.NewTiming()
 	d.runDuration = rolling.NewTiming()
+}
+
+// ResetSince clears the buckets recorded at or after the given time while
+// preserving the rolling history that predates it.
+func (d *DefaultMetricCollector) ResetSince(since time.Time) {
+	d.mutex.Lock()
+	defer d.mutex.Unlock()
+
+	d.numRequests.ResetSince(since)
+	d.errors.ResetSince(since)
+	d.successes.ResetSince(since)
+	d.rejects.ResetSince(since)
+	d.shortCircuits.ResetSince(since)
+	d.failures.ResetSince(since)
+	d.timeouts.ResetSince(since)
+	d.fallbackSuccesses.ResetSince(since)
+	d.fallbackFailures.ResetSince(since)
+	d.contextCanceled.ResetSince(since)
+	d.contextDeadlineExceeded.ResetSince(since)
+	d.totalDuration.ResetSince(since)
+	d.runDuration.ResetSince(since)
 }

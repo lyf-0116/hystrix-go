@@ -32,6 +32,7 @@ type command struct {
 	errChan     chan error
 	finished    chan bool
 	circuit     *CircuitBreaker
+	generation  uint64
 	run         runFuncC
 	fallback    fallbackFuncC
 	runDuration time.Duration
@@ -107,7 +108,7 @@ func GoC(ctx context.Context, name string, run runFuncC, fallback fallbackFuncC)
 	// goroutine runs errWithFallback() and reportAllEvent().
 	returnOnce := &sync.Once{}
 	reportAllEvent := func() {
-		err := cmd.circuit.ReportEvent(cmd.events, cmd.start, cmd.runDuration)
+		err := cmd.circuit.ReportEvent(cmd.events, cmd.start, cmd.runDuration, cmd.generation)
 		if err != nil {
 			log.Printf(err.Error())
 		}
@@ -119,7 +120,9 @@ func GoC(ctx context.Context, name string, run runFuncC, fallback fallbackFuncC)
 		// Circuits get opened when recent executions have shown to have a high error rate.
 		// Rejecting new executions allows backends to recover, and the circuit will allow
 		// new traffic when it feels a healthly state has returned.
-		if !cmd.circuit.AllowRequest() {
+		allowed, generation := cmd.circuit.allowRequest()
+		cmd.generation = generation
+		if !allowed {
 			cmd.Lock()
 			// It's safe for another goroutine to go ahead releasing a nil ticket.
 			ticketChecked = true

@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"time"
 
 	// Developed on https://github.com/DataDog/datadog-go/tree/a27810dd518c69be741a7fd5d0e39f674f615be8
 	"github.com/DataDog/datadog-go/statsd"
@@ -154,3 +155,7 @@ func (dc *DatadogCollector) Update(r metricCollector.MetricResult) {
 
 // Reset is a noop operation in this collector.
 func (dc *DatadogCollector) Reset() {}
+
+// ResetSince is a noop because datadog metrics are forwarded rather than
+// maintained in rolling buckets locally.
+func (dc *DatadogCollector) ResetSince(time.Time) {}
