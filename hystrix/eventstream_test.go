@@ -268,3 +268,74 @@ func TestThreadPoolStream(t *testing.T) {
 		})
 	})
 }
+
+// TestDashboardMatchesWindowDetail replays a known sequence of successes and
+// failures and asserts every dashboard field matches the values recomputed
+// directly from the same rolling window. The required deviation is zero.
+func TestDashboardMatchesWindowDetail(t *testing.T) {
+	Convey("given successes and failures recorded inside the rolling window", t, func() {
+		defer Flush()
+
+		name := "window-detail"
+		ConfigureCommand(name, CommandConfig{
+			MaxConcurrentRequests: 4,
+			ErrorPercentThreshold: 60,
+		})
+		cb, _, err := GetCircuit(name)
+		So(err, ShouldBeNil)
+
+		successes, failures := 7, 3
+		for i := 0; i < successes; i++ {
+			So(cb.ReportEvent([]string{"success"}, time.Now(), time.Millisecond), ShouldBeNil)
+		}
+		for i := 0; i < failures; i++ {
+			So(cb.ReportEvent([]string{"failure"}, time.Now(), time.Millisecond), ShouldBeNil)
+		}
+		time.Sleep(50 * time.Millisecond)
+
+		sh := NewStreamHandler()
+		req := httptest.NewRequest("GET", "/", nil)
+		sh.requests = map[*http.Request]chan []byte{}
+		sh.done = make(chan struct{})
+		sh.register(req)
+		defer sh.unregister(req)
+
+		So(sh.publishMetrics(cb), ShouldBeNil)
+
+		payload := strings.TrimPrefix(string(<-sh.requests[req]), "data:")
+		var metric streamCmdMetric
+		So(json.Unmarshal([]byte(payload), &metric), ShouldBeNil)
+
+		now := time.Now()
+		collector := cb.metrics.DefaultCollector()
+
+		Convey("the dashboard counts match the rolling window detail exactly", func() {
+			So(metric.RequestCount, ShouldEqual, uint32(collector.NumRequests().Sum(now)))
+			So(metric.RequestCount, ShouldEqual, uint32(successes+failures))
+			So(metric.RollingCountSuccess, ShouldEqual, uint32(collector.Successes().Sum(now)))
+			So(metric.RollingCountSuccess, ShouldEqual, uint32(successes))
+			So(metric.RollingCountFailure, ShouldEqual, uint32(collector.Failures().Sum(now)))
+			So(metric.RollingCountFailure, ShouldEqual, uint32(failures))
+			So(metric.ErrorCount, ShouldEqual, uint32(collector.Errors().Sum(now)))
+			So(metric.ErrorCount, ShouldEqual, uint32(failures))
+			So(metric.ErrorPct, ShouldEqual, uint32(cb.metrics.ErrorPercent(now)))
+		})
+
+		Convey("the pool fields reflect the live configuration, not the creation-time value", func() {
+			So(sh.publishThreadPools(cb.executorPool), ShouldBeNil)
+			poolPayload := strings.TrimPrefix(string(<-sh.requests[req]), "data:")
+			var poolMetric streamThreadPoolMetric
+			So(json.Unmarshal([]byte(poolPayload), &poolMetric), ShouldBeNil)
+
+			So(poolMetric.CurrentPoolSize, ShouldEqual, uint32(cb.executorPool.Max()))
+			So(poolMetric.CurrentMaximumPoolSize, ShouldEqual, uint32(4))
+
+			ConfigureCommand(name, CommandConfig{MaxConcurrentRequests: 2})
+			So(sh.publishThreadPools(cb.executorPool), ShouldBeNil)
+			poolPayload = strings.TrimPrefix(string(<-sh.requests[req]), "data:")
+			So(json.Unmarshal([]byte(poolPayload), &poolMetric), ShouldBeNil)
+			So(poolMetric.CurrentPoolSize, ShouldEqual, uint32(2))
+			So(poolMetric.CurrentMaximumPoolSize, ShouldEqual, uint32(2))
+		})
+	})
+}

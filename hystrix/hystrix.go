@@ -2,6 +2,7 @@ package hystrix
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -139,15 +140,12 @@ func GoC(ctx context.Context, name string, run runFuncC, fallback fallbackFuncC)
 		// run more at a time to keep up. By controlling concurrency during these situations, you can
 		// shed load which accumulates due to the increasing ratio of active commands to incoming requests.
 		cmd.Lock()
-		select {
-		case cmd.ticket = <-circuit.executorPool.Tickets:
-			ticketChecked = true
-			ticketCond.Signal()
-			cmd.Unlock()
-		default:
-			ticketChecked = true
-			ticketCond.Signal()
-			cmd.Unlock()
+		ticket, ok := circuit.executorPool.AcquireTicket()
+		cmd.ticket = ticket
+		ticketChecked = true
+		ticketCond.Signal()
+		cmd.Unlock()
+		if !ok {
 			returnOnce.Do(func() {
 				returnTicket()
 				cmd.errorWithFallback(ctx, ErrMaxConcurrency)
@@ -262,15 +260,15 @@ func (c *command) reportEvent(eventType string) {
 // errorWithFallback triggers the fallback while reporting the appropriate metric events.
 func (c *command) errorWithFallback(ctx context.Context, err error) {
 	eventType := "failure"
-	if err == ErrCircuitOpen {
+	if errors.Is(err, ErrCircuitOpen) {
 		eventType = "short-circuit"
-	} else if err == ErrMaxConcurrency {
+	} else if errors.Is(err, ErrMaxConcurrency) {
 		eventType = "rejected"
-	} else if err == ErrTimeout {
+	} else if errors.Is(err, ErrTimeout) {
 		eventType = "timeout"
-	} else if err == context.Canceled {
+	} else if errors.Is(err, context.Canceled) {
 		eventType = "context_canceled"
-	} else if err == context.DeadlineExceeded {
+	} else if errors.Is(err, context.DeadlineExceeded) {
 		eventType = "context_deadline_exceeded"
 	}
 

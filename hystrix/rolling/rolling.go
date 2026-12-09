@@ -5,6 +5,11 @@ import (
 	"time"
 )
 
+// windowSeconds is the single source of truth for the rolling window length.
+// Every read, write-side purge and average calculation must use it so that the
+// stored buckets and the reported numbers cover exactly the same time range.
+const windowSeconds = 10
+
 // Number tracks a numberBucket over a bounded number of
 // time buckets. Currently the buckets are one second long and only the last 10 seconds are kept.
 type Number struct {
@@ -39,11 +44,10 @@ func (r *Number) getCurrentBucket() *numberBucket {
 }
 
 func (r *Number) removeOldBuckets() {
-	now := time.Now().Unix() - 10
+	cutoff := time.Now().Unix() - windowSeconds
 
 	for timestamp := range r.Buckets {
-		// TODO: configurable rolling window
-		if timestamp <= now {
+		if timestamp <= cutoff {
 			delete(r.Buckets, timestamp)
 		}
 	}
@@ -82,9 +86,9 @@ func (r *Number) Sum(now time.Time) float64 {
 	r.Mutex.RLock()
 	defer r.Mutex.RUnlock()
 
+	cutoff := now.Unix() - windowSeconds
 	for timestamp, bucket := range r.Buckets {
-		// TODO: configurable rolling window
-		if timestamp >= now.Unix()-10 {
+		if timestamp > cutoff {
 			sum += bucket.Value
 		}
 	}
@@ -99,9 +103,9 @@ func (r *Number) Max(now time.Time) float64 {
 	r.Mutex.RLock()
 	defer r.Mutex.RUnlock()
 
+	cutoff := now.Unix() - windowSeconds
 	for timestamp, bucket := range r.Buckets {
-		// TODO: configurable rolling window
-		if timestamp >= now.Unix()-10 {
+		if timestamp > cutoff {
 			if bucket.Value > max {
 				max = bucket.Value
 			}
@@ -112,5 +116,22 @@ func (r *Number) Max(now time.Time) float64 {
 }
 
 func (r *Number) Avg(now time.Time) float64 {
-	return r.Sum(now) / 10
+	count := r.bucketCount(now)
+	if count == 0 {
+		return 0
+	}
+	return r.Sum(now) / float64(count)
+}
+
+// bucketCount counts the buckets actually present inside the rolling window,
+// so the average divides by the real window coverage rather than a fixed 10.
+func (r *Number) bucketCount(now time.Time) float64 {
+	cutoff := now.Unix() - windowSeconds
+	count := 0
+	for timestamp := range r.Buckets {
+		if timestamp > cutoff {
+			count++
+		}
+	}
+	return float64(count)
 }

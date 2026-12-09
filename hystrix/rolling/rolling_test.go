@@ -30,8 +30,44 @@ func TestAvg(t *testing.T) {
 			time.Sleep(1 * time.Second)
 		}
 
-		Convey("it should calculate the average over the number of configured buckets", func() {
-			So(n.Avg(time.Now()), ShouldEqual, 1.25)
+		Convey("it should divide the window sum by the buckets actually present", func() {
+			So(n.Avg(time.Now()), ShouldEqual, 2.5)
+		})
+	})
+}
+
+func TestAvgEmpty(t *testing.T) {
+	Convey("when no values have been recorded", t, func() {
+		n := NewNumber()
+
+		Convey("the average should be zero without dividing by a fixed window size", func() {
+			So(n.Avg(time.Now()), ShouldEqual, 0)
+		})
+	})
+}
+
+func TestRollingWindowBoundaries(t *testing.T) {
+	Convey("given a value recorded in each of several one-second buckets", t, func() {
+		n := NewNumber()
+		now := time.Now()
+		for age := int64(0); age <= windowSeconds; age++ {
+			ts := now.Unix() - age
+			n.Mutex.Lock()
+			n.Buckets[ts] = &numberBucket{Value: 1}
+			n.Mutex.Unlock()
+		}
+
+		Convey("Sum only includes buckets strictly inside the last windowSeconds", func() {
+			So(n.Sum(now), ShouldEqual, windowSeconds)
+		})
+
+		Convey("write-side purge removes the same buckets that reads exclude", func() {
+			n.removeOldBuckets()
+			n.Mutex.RLock()
+			_, hasEdge := n.Buckets[now.Unix()-windowSeconds]
+			n.Mutex.RUnlock()
+			So(hasEdge, ShouldBeFalse)
+			So(n.Sum(now), ShouldEqual, windowSeconds)
 		})
 	})
 }

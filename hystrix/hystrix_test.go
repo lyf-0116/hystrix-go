@@ -318,7 +318,8 @@ func TestFallbackAfterRejected(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		<-cb.executorPool.Tickets
+		_, ok := cb.executorPool.AcquireTicket()
+		So(ok, ShouldBeTrue)
 
 		Convey("executing a successful fallback function due to rejection", func() {
 			runChan := make(chan bool, 1)

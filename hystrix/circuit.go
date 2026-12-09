@@ -103,8 +103,9 @@ func (circuit *CircuitBreaker) IsOpen() bool {
 	}
 
 	if !circuit.metrics.IsHealthy(time.Now()) {
-		// too many failures, open the circuit
-		circuit.setOpen()
+		// This is a read-only health check: callers such as the dashboard must
+		// not be able to trip the circuit. The circuit is opened when an actual
+		// command execution observes the unhealthy state in AllowRequest.
 		return true
 	}
 
@@ -115,7 +116,20 @@ func (circuit *CircuitBreaker) IsOpen() bool {
 // When the circuit is open, this call will occasionally return true to measure whether the external service
 // has recovered.
 func (circuit *CircuitBreaker) AllowRequest() bool {
-	return !circuit.IsOpen() || circuit.allowSingleTest()
+	if circuit.IsOpen() {
+		return circuit.allowSingleTest()
+	}
+
+	if uint64(circuit.metrics.Requests().Sum(time.Now())) < getSettings(circuit.Name).RequestVolumeThreshold {
+		return true
+	}
+
+	if !circuit.metrics.IsHealthy(time.Now()) {
+		circuit.setOpen()
+		return false
+	}
+
+	return true
 }
 
 func (circuit *CircuitBreaker) allowSingleTest() bool {
@@ -177,8 +191,9 @@ func (circuit *CircuitBreaker) ReportEvent(eventTypes []string, start time.Time,
 	}
 
 	var concurrencyInUse float64
-	if circuit.executorPool.Max > 0 {
-		concurrencyInUse = float64(circuit.executorPool.ActiveCount()) / float64(circuit.executorPool.Max)
+	max := circuit.executorPool.Max()
+	if max > 0 {
+		concurrencyInUse = float64(circuit.executorPool.ActiveCount()) / float64(max)
 	}
 
 	select {

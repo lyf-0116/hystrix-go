@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const timingWindowSeconds = 60
+
 // Timing maintains time Durations for each time bucket.
 // The Durations are kept in an array to allow for a variety of
 // statistics to be calculated from the source data.
@@ -56,8 +58,7 @@ func (r *Timing) SortedDurations() []time.Duration {
 	defer r.Mutex.Unlock()
 
 	for timestamp, b := range r.Buckets {
-		// TODO: configurable rolling window
-		if timestamp >= now.Unix()-60 {
+		if timestamp > now.Unix()-timingWindowSeconds {
 			for _, d := range b.Durations {
 				durations = append(durations, d)
 			}
@@ -93,8 +94,7 @@ func (r *Timing) removeOldBuckets() {
 	now := time.Now()
 
 	for timestamp := range r.Buckets {
-		// TODO: configurable rolling window
-		if timestamp <= now.Unix()-60 {
+		if timestamp <= now.Unix()-timingWindowSeconds {
 			delete(r.Buckets, timestamp)
 		}
 	}

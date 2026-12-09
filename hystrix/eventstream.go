@@ -143,6 +143,7 @@ func (sh *StreamHandler) publishMetrics(cb *CircuitBreaker) error {
 
 func (sh *StreamHandler) publishThreadPools(pool *executorPool) error {
 	now := time.Now()
+	max := pool.Max()
 
 	eventBytes, err := json.Marshal(&streamThreadPoolMetric{
 		Type:           "HystrixThreadPool",
@@ -156,10 +157,10 @@ func (sh *StreamHandler) publishThreadPools(pool *executorPool) error {
 		RollingCountThreadsExecuted: uint32(pool.Metrics.Executed.Sum(now)),
 		RollingMaxActiveThreads:     uint32(pool.Metrics.MaxActiveRequests.Max(now)),
 
-		CurrentPoolSize:        uint32(pool.Max),
-		CurrentCorePoolSize:    uint32(pool.Max),
-		CurrentLargestPoolSize: uint32(pool.Max),
-		CurrentMaximumPoolSize: uint32(pool.Max),
+		CurrentPoolSize:        uint32(max),
+		CurrentCorePoolSize:    uint32(max),
+		CurrentLargestPoolSize: uint32(max),
+		CurrentMaximumPoolSize: uint32(max),
 
 		RollingStatsWindow:          10000,
 		QueueSizeRejectionThreshold: 0,
